@@ -16,9 +16,11 @@ find_package(catkin REQUIRED COMPONENTS
   eigen_conversions
   cv_bridge
   image_transport
+  message_filters
+  pcl_conversions
 )
 
-find_package(Eigen3)
+find_package(Eigen3 REQUIRED)
 find_package(OpenCV 4.2 REQUIRED)
 find_package(PCL REQUIRED)
 find_package(Ceres REQUIRED)
@@ -30,6 +32,7 @@ include_directories(
   include
   include/peac
   ${catkin_INCLUDE_DIRS}
+  ${OpenCV_INCLUDE_DIRS}
   ${PCL_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}
@@ -50,9 +53,20 @@ catkin_package(
 add_executable(r2dio_laser_processing_node  src/laserProcessingNode.cpp src/laserProcessingClass.cpp src/param.cpp src/utils.cpp )
 target_link_libraries(r2dio_laser_processing_node ${EIGEN3_LIBRARIES} ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${CERES_LIBRARIES} ${OpenCV_LIBS})
 
-add_executable(r2dio_odom_estimation_node src/utils.cpp src/odomEstimationNode.cpp src/param.cpp src/odomEstimationClass.cpp src/imuOptimizationFactor.cpp src/lidarOptimizationFactor.cpp src/imuPreintegrationClass.cpp src/param.cpp src/poseOptimizationFactor.cpp)
+add_executable(r2dio_odom_estimation_node src/utils.cpp src/odomEstimationNode.cpp src/param.cpp src/odomEstimationClass.cpp src/imuOptimizationFactor.cpp src/lidarOptimizationFactor.cpp src/imuPreintegrationClass.cpp src/poseOptimizationFactor.cpp)
 target_link_libraries(r2dio_odom_estimation_node ${EIGEN3_LIBRARIES} ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${CERES_LIBRARIES} ${OpenCV_LIBS})
 
 add_executable(r2dio_laser_mapping_node src/laserMappingNode.cpp src/utils.cpp src/laserMappingClass.cpp src/param.cpp)
 target_link_libraries(r2dio_laser_mapping_node ${EIGEN3_LIBRARIES} ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${CERES_LIBRARIES} ${OpenCV_LIBS})
 
+if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(r2dio_regression test/regression.cpp
+    src/laserProcessingClass.cpp src/odomEstimationClass.cpp src/param.cpp src/utils.cpp
+    src/imuOptimizationFactor.cpp src/imuPreintegrationClass.cpp
+    src/lidarOptimizationFactor.cpp src/poseOptimizationFactor.cpp)
+  if(TARGET r2dio_regression)
+    target_compile_definitions(r2dio_regression PRIVATE
+      R2DIO_TEST_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/params.yaml")
+    target_link_libraries(r2dio_regression ${catkin_LIBRARIES} ${PCL_LIBRARIES} ${CERES_LIBRARIES} ${OpenCV_LIBS})
+  endif()
+endif()

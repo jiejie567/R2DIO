@@ -92,7 +92,11 @@ bool LidarEdgeFactor::Evaluate(double const *const *parameters, double *residual
     Eigen::Vector3d lp = Ri * curr_point + Pi; 
     Eigen::Vector3d nu = (lp - last_point_a).cross(lp - last_point_b);
     Eigen::Vector3d de = last_point_a - last_point_b;
-    residuals[0] = sqrt_info * nu.norm() / de.norm();
+    const double length = de.norm();
+    if (length == 0.0)
+        return false;
+    const double area = nu.norm();
+    residuals[0] = sqrt_info * area / length;
     if(jacobians != NULL){
         if(jacobians[0] != NULL){
             Eigen::Matrix<double, 3, 15> dp_by_so3xyz = Eigen::Matrix<double, 3, 15>::Zero();
@@ -100,7 +104,9 @@ bool LidarEdgeFactor::Evaluate(double const *const *parameters, double *residual
             dp_by_so3xyz.block<3, 3>(0, 3) = Eigen::Matrix3d::Identity();
             Eigen::Map<Eigen::Matrix<double, 1, 15, Eigen::RowMajor> > jacobian_i(jacobians[0]);
             jacobian_i.setZero();
-            jacobian_i = - sqrt_info * nu.transpose() / nu.norm() * Utils::skew(de) * dp_by_so3xyz / de.norm();
+            // At an exact match use the zero subgradient of the distance.
+            if (area > 0.0)
+                jacobian_i = -sqrt_info * (nu / area).transpose() * Utils::skew(de) * dp_by_so3xyz / length;
         }
     }
     return true;

@@ -197,7 +197,13 @@ void LaserMappingClass::updateCurrentPointsToMap(const pcl::PointCloud<pcl::Poin
 		int currentPointIdY = int(std::floor(point_temp.y / lidar_param.getMapCellHeight() + 0.5)) + origin_in_map_y;
 		int currentPointIdZ = int(std::floor(point_temp.z / lidar_param.getMapCellDepth() + 0.5)) + origin_in_map_z;
 
-		map[currentPointIdX][currentPointIdY][currentPointIdZ]->push_back(point_temp);
+        // A point can lie outside the camera's preallocated neighbourhood.
+        if (currentPointIdX < 0 || currentPointIdX >= map_width ||
+            currentPointIdY < 0 || currentPointIdY >= map_height ||
+            currentPointIdZ < 0 || currentPointIdZ >= map_depth ||
+            !map[currentPointIdX][currentPointIdY][currentPointIdZ])
+            checkPoints(currentPointIdX, currentPointIdY, currentPointIdZ);
+        map[currentPointIdX][currentPointIdY][currentPointIdZ]->push_back(point_temp);
 		
 	}
 

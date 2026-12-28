@@ -3,6 +3,11 @@
 // Homepage https://wanghan.pro
 
 #include "odomEstimationClass.h"
+#include <pcl/common/transforms.h>
+#include <pcl/common/point_tests.h>
+#include <array>
+#include <cmath>
+#include <stdexcept>
 
 OdomEstimationClass::OdomEstimationClass(){
     Eigen::Isometry3d pose = Eigen::Isometry3d::Identity();
@@ -32,9 +37,6 @@ OdomEstimationClass::OdomEstimationClass(){
     plane_map->reserve(100000);
 
 
-    current_plane_num=0;
-    pm_plane_info = new std::map<int,Eigen::Vector4d>();
-    pm_line_info = new std::map<int,Eigen::Vector4d>();
 
 }
 
@@ -43,7 +45,6 @@ void OdomEstimationClass::init(std::string& file_path){
     lidar_param.loadParam(file_path);
     imu_param.loadParam(file_path);
 
-    if(common_param.getNearbyFrame()>POSE_BUFFER) std::cerr<<"please set POSE_BUFFER = common.nearby_frame! "<<std::endl;
     double map_resolution = lidar_param.getLocalMapResolution();
     //downsampling size
     edge_downsize_filter.setLeafSize(map_resolution, map_resolution, map_resolution);
@@ -53,17 +54,18 @@ void OdomEstimationClass::init(std::string& file_path){
 
 void OdomEstimationClass::initMapWithPoints(const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr edge_in,
         const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr plane_in){
-    last_pose = Eigen::Isometry3d::Identity();
     addLidarFeature(edge_in, plane_in);
     *edge_map += *current_edge_points;
     *plane_map += *current_plane_points;
-    edge_kd_tree.setInputCloud(edge_map);
-    plane_kd_tree.setInputCloud(plane_map);
+    if (!edge_map->empty())
+        edge_kd_tree.setInputCloud(edge_map);
+    if (!plane_map->empty())
+        plane_kd_tree.setInputCloud(plane_map);
 
     for(const auto& it:m_current_plane_info)
-        (*pm_plane_info)[it.first] = it.second;
+        pm_plane_info[it.first] = it.second;
     for(const auto& it:m_current_line_info)
-        (*pm_line_info)[it.first] = it.second;
+        pm_line_info[it.first] = it.second;
 }
 
 bool OdomEstimationClass::initialize(void){
@@ -91,6 +93,9 @@ bool OdomEstimationClass::initialize(void){
     acc_mean = acc_mean / acc_count;
     gyr_mean = gyr_mean / acc_count;
 
+    for (int i = start_id; i <= end_id; ++i)
+        pose_b_g_arr[i] = gyr_mean;
+
     for(int i=start_id; i<end_id;i++){
         imu_preintegrator_arr[i].update(Eigen::Vector3d::Zero(),gyr_mean);
         lidar_odom_arr[i] = Eigen::Isometry3d::Identity();
@@ -113,6 +118,8 @@ bool OdomEstimationClass::initialize(void){
 }
 
 void OdomEstimationClass::addImuPreintegration(std::vector<double> dt_arr, std::vector<Eigen::Vector3d> acc_arr, std::vector<Eigen::Vector3d> gyr_arr){
+    if (dt_arr.empty() || dt_arr.size() != acc_arr.size() || dt_arr.size() != gyr_arr.size())
+        throw std::invalid_argument("Expected matching non-empty IMU arrays");
     ImuPreintegrationClass imu_preintegrator(pose_b_a_arr.back(),pose_b_g_arr.back(), imu_param.getAccN(), imu_param.getGyrN(), imu_param.getAccW(), imu_param.getGyrW());
     for (int i = 0; i < dt_arr.size(); ++i){
         imu_preintegrator.addImuData(dt_arr[i], acc_arr[i], gyr_arr[i]);
@@ -139,45 +146,43 @@ void OdomEstimationClass::addImuPreintegration(std::vector<double> dt_arr, std::
     lidar_odom_arr.push_back(Eigen::Isometry3d::Identity());
 }
 
+namespace {
+// Each cloud starts with a count followed by one direction per feature.
+void decodeFeatures(pcl::PointCloud<pcl::PointXYZRGBL>& cloud,
+                    std::map<int, Eigen::Vector4d>& directions, bool plane) {
+    directions.clear();
+    if (cloud.empty())
+        return;
+    const double count = cloud.front().x;
+    if (!std::isfinite(count) || count < 0 || count != std::floor(count) || count >= cloud.size()) {
+        ROS_WARN("Discarding feature cloud with invalid header");
+        cloud.clear();
+        return;
+    }
+    const size_t start = static_cast<size_t>(count) + 1;
+    for (size_t i = 1; i < start; ++i) {
+        const auto& p = cloud[i];
+        if (pcl::isFinite(p))
+            directions[p.label] = Eigen::Vector4d(p.x, p.y, p.z, plane ? p.data[3] : 0.0);
+    }
+    cloud.erase(cloud.begin(), cloud.begin() + start);
+    cloud.erase(std::remove_if(cloud.begin(), cloud.end(), [&](const pcl::PointXYZRGBL& point) {
+        return !pcl::isFinite(point) || !directions.count(point.label);
+    }), cloud.end());
+}
+}  // namespace
+
 void OdomEstimationClass::addLidarFeature(const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr edge_in,
         const pcl::PointCloud<pcl::PointXYZRGBL>::Ptr plane_in){
-    Eigen::Isometry3d T_bl = common_param.getTbl();
-    // plane decode
-    current_plane_num = static_cast<int>(plane_in->at(0).x);
-    m_current_plane_info.clear();
-    std::vector<int> indexs;
-    for(auto i = 1;i<current_plane_num+1;i++){
-        indexs.push_back(i);
-    }
-    for (auto i : indexs)
-    {
-        Eigen::Vector4d plane(plane_in->at(i).x, plane_in->at(i).y, plane_in->at(i).z, plane_in->at(i).data[3]);
-        // plane = T_bl.matrix().transpose().inverse()*plane;
-        m_current_plane_info[plane_in->at(i).label] = plane;
-    }
-    plane_in->erase(plane_in->begin(), plane_in->begin() + current_plane_num + 1);
-
-    // line decode
-    current_line_num = static_cast<int>(edge_in->at(0).x);
-    std::vector<int> indexs_line;
-    m_current_line_info.clear();
-    for(auto i = 1;i<current_line_num+1;i++){
-        indexs_line.push_back(i);
-    }
-    for (auto i : indexs_line)
-    {
-        Eigen::Vector4d line_direction(edge_in->at(i).x,edge_in->at(i).y,edge_in->at(i).z,0.f);
-        // line_direction = T_bl.matrix()*line_direction;
-        m_current_line_info[edge_in->at(i).label] = line_direction;
-    }
-    edge_in->erase(edge_in->begin(),edge_in->begin()+current_line_num+1);
+    decodeFeatures(*plane_in, m_current_plane_info, true);
+    decodeFeatures(*edge_in, m_current_line_info, false);
     current_edge_points = edge_in;
     current_plane_points = plane_in;
-    // pcl::transformPointCloud(*edge_in, *current_edge_points, T_bl.cast<float>());
-    // pcl::transformPointCloud(*plane_in, *current_plane_points, T_bl.cast<float>());
 }
 
 void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFunction *loss_function, double* pose, int cnt){
+    if (edge_map->size() < 5)
+        return;
     int edge_num=0;
     Eigen::Isometry3d T_wb = Eigen::Isometry3d::Identity();
     T_wb.linear() = Utils::so3ToR(Eigen::Vector3d(pose[0],pose[1],pose[2]));
@@ -193,7 +198,8 @@ void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFuncti
         std::vector<int> pointSearchInd;
         std::vector<float> pointSearchSqDis;
         bool lineValid = true;
-        edge_kd_tree.nearestKSearch(transformed_edge->points[i], 5, pointSearchInd, pointSearchSqDis);
+        if (edge_kd_tree.nearestKSearch(transformed_edge->points[i], 5, pointSearchInd, pointSearchSqDis) < 5)
+            continue;
 
         if (pointSearchSqDis[4] < 0.5)
         {
@@ -206,7 +212,7 @@ void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFuncti
                 center = center + tmp;
                 nearCorners.push_back(tmp);
                 double two_normal_dot = tmp_current_line_info[transformed_edge->points[i].label].head(3).dot(
-                        (pm_line_info->at(edge_map->points[pointSearchInd[j]].label).head(3)));
+                        (pm_line_info.at(edge_map->points[pointSearchInd[j]].label).head(3)));
 
                 if(abs(two_normal_dot)<cos((60. - cnt*15. )* M_PI / 180.))
                 {
@@ -215,6 +221,8 @@ void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFuncti
                 }
             }
 
+            if (!lineValid)
+                continue;
             center = center / 5.0;
 
             Eigen::Matrix3d covMat = Eigen::Matrix3d::Zero();
@@ -227,7 +235,7 @@ void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFuncti
 
             Eigen::Vector3d unit_direction = saes.eigenvectors().col(2);
             Eigen::Vector3d curr_point(current_edge_points->points[i].x, current_edge_points->points[i].y, current_edge_points->points[i].z);
-            if (saes.eigenvalues()[2] > 3 * saes.eigenvalues()[1] && lineValid){
+            if (saes.eigenvalues()[2] > 3 * saes.eigenvalues()[1]){
                 Eigen::Vector3d point_on_line = center;
                 Eigen::Vector3d point_a, point_b;
                 point_a = 0.1 * unit_direction + point_on_line;
@@ -249,6 +257,8 @@ void OdomEstimationClass::addEdgeCost(ceres::Problem& problem, ceres::LossFuncti
 }
 
 void OdomEstimationClass::addPlaneCost(ceres::Problem& problem, ceres::LossFunction *loss_function, double* pose, int cnt){
+    if (plane_map->size() < 5)
+        return;
     int plane_num=0;
     Eigen::Isometry3d T_wb = Eigen::Isometry3d::Identity();
     T_wb.linear() = Utils::so3ToR(Eigen::Vector3d(pose[0],pose[1],pose[2]));
@@ -261,7 +271,8 @@ void OdomEstimationClass::addPlaneCost(ceres::Problem& problem, ceres::LossFunct
     for (int i = 0; i < (int) transformed_plane->points.size(); i++){
         std::vector<int> pointSearchInd;
         std::vector<float> pointSearchSqDis;
-        plane_kd_tree.nearestKSearch(transformed_plane->points[i], 5, pointSearchInd, pointSearchSqDis);
+        if (plane_kd_tree.nearestKSearch(transformed_plane->points[i], 5, pointSearchInd, pointSearchSqDis) < 5)
+            continue;
         Eigen::Matrix<double, 5, 3> matA0;
         Eigen::Matrix<double, 5, 1> matB0 = -1 * Eigen::Matrix<double, 5, 1>::Ones();
         bool planeValid = true;
@@ -273,8 +284,11 @@ void OdomEstimationClass::addPlaneCost(ceres::Problem& problem, ceres::LossFunct
             }
             // find the norm of plane
             Eigen::Vector3d norm = matA0.colPivHouseholderQr().solve(matB0);
-            double negative_OA_dot_norm = 1 / norm.norm();
-            norm.normalize();
+            const double length = norm.norm();
+            if (!std::isfinite(length) || length < 1e-12)
+                continue;
+            double negative_OA_dot_norm = 1 / length;
+            norm /= length;
 
 
             for (int j = 0; j < 5; j++)
@@ -288,7 +302,7 @@ void OdomEstimationClass::addPlaneCost(ceres::Problem& problem, ceres::LossFunct
                     break;
                 }
                 double two_normal_dot = tmp_current_plane_info[transformed_plane->points[i].label].head(3).dot(
-                        (pm_plane_info->at(plane_map->points[pointSearchInd[j]].label).head(3)));
+                        (pm_plane_info.at(plane_map->points[pointSearchInd[j]].label).head(3)));
                 if(abs(two_normal_dot)<cos((40. - cnt*15. )* M_PI / 180.))
                 {
                     planeValid = false;
@@ -327,7 +341,7 @@ void OdomEstimationClass::optimize(){
     const int start_id = pose_r_arr.size() - pose_size;
     const int end_id = pose_r_arr.size() - 1;
 
-    double pose[POSE_BUFFER][15];
+    std::vector<std::array<double, 15>> pose(pose_size);
     for(int i = start_id; i <= end_id; i++){
         const int pose_id = i - start_id;
         pose[pose_id][0] = pose_r_arr[i].x();
@@ -354,23 +368,23 @@ void OdomEstimationClass::optimize(){
         for(int i = start_id; i <= end_id; i++){
             const int pose_id = i - start_id;
             if(pose_id == 0)
-                problem.AddParameterBlock(pose[pose_id], 15, new ConstantPoseParameterization());
+                problem.AddParameterBlock(pose[pose_id].data(), 15, new ConstantPoseParameterization());
             else
-                problem.AddParameterBlock(pose[pose_id], 15, new PoseParameterization());
+                problem.AddParameterBlock(pose[pose_id].data(), 15, new PoseParameterization());
         }
 
         //add imu cost factor
         for (int i = end_id-1; i < end_id; i++){
             const int pose_id = i - start_id;
-            addImuCost(imu_preintegrator_arr[i], problem, loss_function, pose[pose_id], pose[pose_id+1]);
+            addImuCost(imu_preintegrator_arr[i], problem, loss_function, pose[pose_id].data(), pose[pose_id+1].data());
         }
-        addEdgeCost(problem, loss_function, pose[pose_size-1],iterCount);
-        addPlaneCost(problem, loss_function, pose[pose_size - 1], iterCount);
+        addEdgeCost(problem, loss_function, pose[pose_size-1].data(),iterCount);
+        addPlaneCost(problem, loss_function, pose[pose_size - 1].data(), iterCount);
 
         // add odometry cost factor
         for (int i = start_id; i < end_id - 1; i++){
             const int pose_id = i - start_id;
-//            addOdometryCost(lidar_odom_arr[i], problem, loss_function, pose[pose_id], pose[pose_id+1]);
+//            addOdometryCost(lidar_odom_arr[i], problem, loss_function, pose[pose_id].data(), pose[pose_id+1].data());
         }
         ceres::Solver::Options options;
         options.linear_solver_type = ceres::DENSE_QR;
@@ -409,7 +423,6 @@ void OdomEstimationClass::optimize(){
         lidar_odom_arr[i].linear() = last_R.transpose() * Utils::so3ToR(pose_r_arr[i+1]);
         lidar_odom_arr[i].translation() = last_R.transpose() * (pose_t_arr[i+1] - pose_t_arr[i]);
     }
-    current_pose = lidar_odom_arr[end_id];
     // update map
     Eigen::Isometry3d current_pose_tmp = Eigen::Isometry3d::Identity();
     current_pose_tmp.linear() = Utils::so3ToR(pose_r_arr.back());
@@ -428,11 +441,10 @@ void OdomEstimationClass::updateLocalMap(Eigen::Isometry3d& transform){
     }
 
     for(const auto& it:m_current_plane_info)
-        (*pm_plane_info)[it.first] = it.second;
+        pm_plane_info[it.first] = it.second;
     for(const auto& it:m_current_line_info)
-        (*pm_line_info)[it.first] = it.second;
+        pm_line_info[it.first] = it.second;
 
-    Eigen::Isometry3d delta_transform = last_pose.inverse() * current_pose;
     double x_min = transform.translation().x() - lidar_param.getLocalMapSize();
     double y_min = transform.translation().y() - lidar_param.getLocalMapSize();
     double z_min = transform.translation().z() - lidar_param.getLocalMapSize();
@@ -459,9 +471,10 @@ void OdomEstimationClass::updateLocalMap(Eigen::Isometry3d& transform){
     plane_downsize_filter.filter(*plane_map);
 
 
-    last_pose = current_pose;
     *edge_map += *current_edge_points;
     *plane_map += *current_plane_points;
-    edge_kd_tree.setInputCloud(edge_map);
-    plane_kd_tree.setInputCloud(plane_map);
+    if (!edge_map->empty())
+        edge_kd_tree.setInputCloud(edge_map);
+    if (!plane_map->empty())
+        plane_kd_tree.setInputCloud(plane_map);
 }

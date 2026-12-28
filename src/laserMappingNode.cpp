@@ -35,53 +35,47 @@ Eigen::Isometry3d last_pose = Eigen::Isometry3d::Identity();
 ros::Publisher map_pub;
 void odomCallback(const nav_msgs::Odometry::ConstPtr &msg)
 {
-    mutex_lock.lock();
+    std::lock_guard<std::mutex> guard(mutex_lock);
     odometryBuf.push(msg);
-    mutex_lock.unlock();
 }
 
 void velodyneHandler(const sensor_msgs::PointCloud2ConstPtr &laserCloudMsg)
 {
-    mutex_lock.lock();
+    std::lock_guard<std::mutex> guard(mutex_lock);
     pointCloudBuf.push(laserCloudMsg);
-    mutex_lock.unlock();
 }
 
 
 int update_count = 0;
 int frame_id=0;
 void laser_mapping(){
-    while(1){
-        if(!odometryBuf.empty() && !pointCloudBuf.empty()){
-
-            //read data
-            mutex_lock.lock();
-            if(!pointCloudBuf.empty() && pointCloudBuf.front()->header.stamp.toSec()<odometryBuf.front()->header.stamp.toSec()){
-                ROS_WARN("time stamp unaligned error and pointcloud discarded, pls check your data --> laser mapping node"); 
-                pointCloudBuf.pop();
-                mutex_lock.unlock();
-                continue;              
+    while (ros::ok()) {
+        sensor_msgs::PointCloud2ConstPtr cloud;
+        nav_msgs::OdometryConstPtr odom;
+        {
+            std::lock_guard<std::mutex> guard(mutex_lock);
+            while (!odometryBuf.empty() && !pointCloudBuf.empty()) {
+                const auto cloud_time = pointCloudBuf.front()->header.stamp;
+                const auto odom_time = odometryBuf.front()->header.stamp;
+                if (cloud_time < odom_time) {
+                    pointCloudBuf.pop();
+                } else if (odom_time < cloud_time) {
+                    odometryBuf.pop();
+                } else {
+                    cloud = pointCloudBuf.front();
+                    odom = odometryBuf.front();
+                    pointCloudBuf.pop();
+                    odometryBuf.pop();
+                    break;
+                }
             }
-
-            if(!odometryBuf.empty() && odometryBuf.front()->header.stamp.toSec() < pointCloudBuf.front()->header.stamp.toSec()){
-                odometryBuf.pop();
-                ROS_INFO("time stamp unaligned with path final, pls check your data --> laser mapping node");
-                mutex_lock.unlock();
-                continue;  
-            }
-
-            //if time aligned 
+        }
+        if (cloud) {
             pcl::PointCloud<pcl::PointXYZRGB>::Ptr pointcloud_in(new pcl::PointCloud<pcl::PointXYZRGB>());
-            pcl::fromROSMsg(*pointCloudBuf.front(), *pointcloud_in);
-            ros::Time pointcloud_time = (pointCloudBuf.front())->header.stamp;
+            pcl::fromROSMsg(*cloud, *pointcloud_in);
+            const ros::Time pointcloud_time = cloud->header.stamp;
+            const Eigen::Isometry3d current_pose = Utils::odomToEigen(odom);
 
-            Eigen::Isometry3d current_pose = Eigen::Isometry3d::Identity();
-            current_pose.linear() = Eigen::Quaterniond(odometryBuf.front()->pose.pose.orientation.w,odometryBuf.front()->pose.pose.orientation.x,odometryBuf.front()->pose.pose.orientation.y,odometryBuf.front()->pose.pose.orientation.z).toRotationMatrix();  
-            current_pose.translation() = Eigen::Vector3d(odometryBuf.front()->pose.pose.position.x,odometryBuf.front()->pose.pose.position.y,odometryBuf.front()->pose.pose.position.z);
-            pointCloudBuf.pop();
-            odometryBuf.pop();
-            mutex_lock.unlock();
-            
             update_count++;
             Eigen::Isometry3d delta_transform = last_pose.inverse() * current_pose;
             double displacement = delta_transform.translation().squaredNorm();
@@ -124,7 +118,12 @@ int main(int argc, char **argv)
 
     std::string file_path;
     nh.getParam("/file_path", file_path); 
-    laserMapping.init(file_path);
+    try {
+        laserMapping.init(file_path);
+    } catch (const std::exception& e) {
+        ROS_FATAL("Cannot initialize R2DIO: %s", e.what());
+        return 1;
+    }
     last_pose.translation().x() = 10;
     ros::Subscriber subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>("/laser_cloud_filtered", 100, velodyneHandler);
     ros::Subscriber subOdometry = nh.subscribe<nav_msgs::Odometry>("/odom", 100, odomCallback);
@@ -133,6 +132,7 @@ int main(int argc, char **argv)
     std::thread laser_mapping_process{laser_mapping};
 
     ros::spin();
+    laser_mapping_process.join();
 
     return 0;
 }

@@ -66,6 +66,8 @@ Tested with 4.2.0 (inherent in ros)
     source ~/catkin_ws/devel/setup.bash
 ```
 
+To run the regression tests from the catkin workspace, use `catkin_make run_tests_r2dio` and then `catkin_test_results`. The tests use synthetic data and do not require a camera or a rosbag.
+
 ### 3.2 Download test rosbag
 You may download our [recorded data](https://drive.google.com/drive/folders/1S0Q351M9zEgg-Nme4obqexRQlYRJyco7?usp=sharing) (10GB). (one rosbag)
 
@@ -81,7 +83,14 @@ Note that due to the limitation of Google drive capacity, we only upload one ros
 ```
     roslaunch r2dio r2dio.launch
 ```
-Note that change the path to your datasets.
+Set the bag path in `launch/r2dio.launch` and the topics and intrinsics in `config/params.yaml`. The colour or `mono8` image and registered depth image must have the same resolution. Set `lidar.camera_factor` to the number of raw depth units per metre.
+
+| Depth values | Typical ROS encoding | camera_factor |
+| --- | --- | --- |
+| Millimetres | `16UC1` | `1000.0` |
+| Metres | `32FC1` | `1.0` |
+
+The encoding describes the pixel format. Use the actual units of your sensor or bag. The distance limits are in metres. Start the IMU before the first image and use a common clock for all three topics. The synchronizer skips images without enough IMU coverage for preintegration.
 
 ## 4. Sensor Setup
 If you have new Realsense L515 sensor, you may follow the below setup instructions

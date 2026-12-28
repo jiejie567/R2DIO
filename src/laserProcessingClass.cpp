@@ -2,8 +2,10 @@
 // Email wh200720041@gmail.com
 // Homepage https://wanghan.pro
 #include "laserProcessingClass.h"
+#include <algorithm>
+#include <cmath>
+#include <pcl/common/transforms.h>
 #include <thread>
-#include "omp.h"
 
 
 void LaserProcessingClass::init(std::string& file_path){
@@ -45,7 +47,7 @@ void LaserProcessingClass::init(std::string& file_path){
         cloud->reserve(100);
         int gap_tmp_line = gap_line;
         if(lit.count < gap_tmp_line * 5)
-            gap_tmp_line = gap_tmp_line / 2;
+            gap_tmp_line = std::max(1, gap_tmp_line / 2);
         for(int  j = 0; j < lit.count; ++j, ++lit)
         {
             if(j % gap_tmp_line == 0) {
@@ -61,7 +63,7 @@ void LaserProcessingClass::init(std::string& file_path){
                 pt.g = color_im.ptr<uchar>(row)[col * 3 + 1];
                 pt.r = color_im.ptr<uchar>(row)[col * 3 + 2];
                 pt.label = num_of_line;
-                cloud->emplace_back(pt);
+                cloud->push_back(pt);
             }
         }
 
@@ -73,7 +75,8 @@ void LaserProcessingClass::init(std::string& file_path){
         pcl::RandomSampleConsensus<pcl::PointXYZRGBL> ransac(model_line);
         ransac.setDistanceThreshold(0.01);	//内点到模型的最大距离
         ransac.setMaxIterations(1000);		//最大迭代次数
-        ransac.computeModel();				//直线拟合
+        if (!ransac.computeModel())
+            continue;
         //--------------------------根据索引提取内点------------------------
         vector<int> inliers;
         ransac.getInliers(inliers);
@@ -128,16 +131,16 @@ void LaserProcessingClass::featureExtraction(cv::Mat& color_im, cv::Mat& depth_i
     typedef ahc::PlaneFitter< OrganizedImage3D > PlaneFitter;
     cv::Mat_<cv::Vec3f> cloud_peac(depth_im.rows, depth_im.cols);
     cloud_filter->resize(depth_im.rows*depth_im.cols);
-    omp_set_num_threads(2);
-#pragma omp parallel for
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(2)
+#endif
     for (int r = 0; r < depth_im.rows; r++) {
         const float *depth_ptr = depth_im.ptr<float>(r);
         cv::Vec3f *pt_ptr = cloud_peac.ptr<cv::Vec3f>(r);
         for (int c = 0; c < depth_im.cols; c++) {
-            float z = (float) depth_ptr[c] / lidar_param.camera_factor;
-            if (z > lidar_param.max_distance || z < lidar_param.min_distance || isnan(z)) {
+            float z = depth_ptr[c] / lidar_param.camera_factor;
+            if (z > lidar_param.max_distance || z < lidar_param.min_distance || !std::isfinite(z) || z <= 0) {
                 z = 0.0;
-                depth_im.at<float>(r, c) = 0;
             }
             pcl::PointXYZRGB &p = cloud_filter->points[r * depth_im.cols + c];
             p.z = z;
@@ -148,11 +151,13 @@ void LaserProcessingClass::featureExtraction(cv::Mat& color_im, cv::Mat& depth_i
             p.g = color_im.ptr<uchar>(r)[c * 3 + 1];
             p.r = color_im.ptr<uchar>(r)[c * 3 + 2];
 
-            pt_ptr[c][0] = p.x * lidar_param.camera_factor;//m->mm
-            pt_ptr[c][1] = p.y * lidar_param.camera_factor;//m->mm
-            pt_ptr[c][2] = z * lidar_param.camera_factor;//m->mm
+            // PEAC requires millimetres regardless of the input depth encoding.
+            pt_ptr[c] = cv::Vec3f(p.x, p.y, p.z) * 1000.0f;
         }
     }
+    // Keep pixel indices in cloud_peac, but never map invalid depths at the camera origin.
+    cloud_filter->erase(std::remove_if(cloud_filter->begin(), cloud_filter->end(),
+        [](const pcl::PointXYZRGB& point) { return point.z == 0.0f; }), cloud_filter->end());
     // transform to IMU
     Eigen::Isometry3d T_bl = common_param.getTbl();
     pcl::transformPointCloud(*cloud_filter, *cloud_filter, T_bl.cast<float>());
@@ -192,11 +197,13 @@ void LaserProcessingClass::featureExtraction(cv::Mat& color_im, cv::Mat& depth_i
                 pt.y = cloud_peac[row][col][1] / 1000.;
                 pt.z = cloud_peac[row][col][2] / 1000.;
 
+                if (pt.z <= 0.0f)
+                    continue;
                 pt.b = seg.ptr<uchar>(row)[col * 3];
                 pt.g = seg.ptr<uchar>(row)[col * 3 + 1];
                 pt.r = seg.ptr<uchar>(row)[col * 3 + 2];
                 pt.label = num_of_plane;
-                cloud->emplace_back(pt);
+                cloud->push_back(pt);
             }
         }
 
@@ -209,7 +216,8 @@ void LaserProcessingClass::featureExtraction(cv::Mat& color_im, cv::Mat& depth_i
                 new pcl::SampleConsensusModelPlane<pcl::PointXYZRGBL>(cloud));
         pcl::RandomSampleConsensus<pcl::PointXYZRGBL> ransac(model_plane);
         ransac.setDistanceThreshold(0.02);    //设置距离阈值，与平面距离小于0.1的点作为内点
-        ransac.computeModel();                //执行模型估计
+        if (!ransac.computeModel())
+            continue;
         //-------------------------根据索引提取内点--------------------------
         pcl::PointCloud<pcl::PointXYZRGBL>::Ptr cloud_plane(new pcl::PointCloud<pcl::PointXYZRGBL>);
         std::vector<int> inliers;                //存储内点索引的容器

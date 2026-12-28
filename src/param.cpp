@@ -3,6 +3,9 @@
 // Homepage https://wanghan.pro
 
 #include "param.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
 
 std::string readString(cv::FileNode& file_node, const std::string& name, const std::string& default_value){
     cv::FileNode node = file_node[name];
@@ -28,7 +31,7 @@ double readDouble(cv::FileNode& file_node, const std::string& name, const double
     cv::FileNode node = file_node[name];
     if(node.empty())
         std::cerr << name << " required parameter does not exist, using default value"<< default_value << std::endl;
-    else if(!node.isReal())
+    else if(!node.isReal() && !node.isInt())
         std::cerr << name << " parameter must be a double, using default value"<< default_value << std::endl;
     else
         return node.real();
@@ -62,11 +65,11 @@ void CommonParam::loadParam(std::string& path){
     //init qr detection 
     cv::FileStorage fsSettings(path, cv::FileStorage::READ);
     if(!fsSettings.isOpened())
-        cerr << "ERROR: Wrong path to settings" << endl;
+        throw std::runtime_error("Cannot open settings file: " + path);
     cv::FileNode node = fsSettings["common"]; 
     core_num = readInt(node,"core_num",1);
-    init_frame = readInt(node,"init_frame",20);
-    nearby_frame = readInt(node,"nearby_frame",15);
+    init_frame = std::max(2, readInt(node,"init_frame",20));
+    nearby_frame = std::max(2, readInt(node,"nearby_frame",15));
     Tbl = readMatrix(node,"Tbl",Eigen::Isometry3d::Identity());
     fsSettings.release();
 }
@@ -87,7 +90,7 @@ void LidarParam::loadParam(std::string& path){
     //init qr detection 
     cv::FileStorage fsSettings(path, cv::FileStorage::READ);
     if(!fsSettings.isOpened())
-        cerr << "ERROR: Wrong path to settings" << endl;
+        throw std::runtime_error("Cannot open settings file: " + path);
     cv::FileNode node = fsSettings["lidar"];
     rgb_topic = readString(node,"rgb_topic","/camera/color/image_raw");
     depth_topic = readString(node,"depth_topic","/camera/aligned_depth_to_color/image_raw");
@@ -119,8 +122,16 @@ void LidarParam::loadParam(std::string& path){
     map_cell_height_range = readInt(node,"map_cell_height_range",2);
     map_cell_depth_range = readInt(node,"map_cell_depth_range",2);
 
-    gap_line = readInt(node,"gap_line",3);
-    gap_plane = readInt(node,"gap_plane",20);
+    gap_line = std::max(1, readInt(node,"gap_line",3));
+    gap_plane = std::max(1, readInt(node,"gap_plane",20));
+    if (!std::isfinite(camera_factor) || camera_factor <= 0 ||
+        !std::isfinite(camera_fx) || camera_fx <= 0 ||
+        !std::isfinite(camera_fy) || camera_fy <= 0)
+        throw std::invalid_argument("camera_factor, camera_fx and camera_fy must be finite and positive");
+
+    if (!(map_cell_width > 0 && map_cell_height > 0 && map_cell_depth > 0) ||
+        map_cell_width_range < 0 || map_cell_height_range < 0 || map_cell_depth_range < 0)
+        throw std::invalid_argument("Map cell dimensions must be positive and ranges non-negative");
 
     fsSettings.release();
 }
@@ -167,7 +178,7 @@ void ImuParam::loadParam(std::string& path){
     //init qr detection 
     cv::FileStorage fsSettings(path, cv::FileStorage::READ);
     if(!fsSettings.isOpened())
-        cerr << "ERROR: Wrong path to settings" << endl;
+        throw std::runtime_error("Cannot open settings file: " + path);
     cv::FileNode node = fsSettings["imu"]; 
     frequency = readInt(node,"frequency",200);
     double freq_sr = sqrt((double)frequency);

@@ -5,6 +5,7 @@
 #ifndef _ODOM_ESTIMATION_CLASS_H_
 #define _ODOM_ESTIMATION_CLASS_H_
 #include <algorithm>
+#include <map>
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -32,7 +33,6 @@
 #include "lidarOptimizationFactor.h"
 #include "poseOptimizationFactor.h"
 
-#define POSE_BUFFER 50
 class OdomEstimationClass{
 	// pose_k*******************************************************pose_k+1
 	// pose_q_arr[k]****imu_integrator_arr[k]*lidar_odom_arr[k]*****pose_q_arr[k+1]
@@ -69,23 +69,16 @@ private:
 
 
     //plane
-        int current_plane_num;
-        std::map<int,Eigen::Vector4d> *pm_plane_info;
+        std::map<int,Eigen::Vector4d> pm_plane_info;
         std::map<int,Eigen::Vector4d> m_current_plane_info;
     //line
-        int current_line_num;
-        std::map<int,Eigen::Vector4d> *pm_line_info;
+        std::map<int,Eigen::Vector4d> pm_line_info;
         std::map<int,Eigen::Vector4d> m_current_line_info;
 
 
     // kdtree for fast indexing
 		pcl::KdTreeFLANN<pcl::PointXYZRGBL> edge_kd_tree;
 		pcl::KdTreeFLANN<pcl::PointXYZRGBL> plane_kd_tree;
-
-    //pose
-        Eigen::Isometry3d last_pose;
-        Eigen::Isometry3d current_pose;
-
 
 
     // points downsampling before add to map

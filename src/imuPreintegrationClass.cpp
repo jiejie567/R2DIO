@@ -54,8 +54,6 @@ void ImuPreintegrationClass::propagate(const double dt, const Eigen::Vector3d& a
 
     delta_p = delta_p + delta_v * dt + 0.5 * un_acc * dt * dt;
     delta_v = delta_v + un_acc * dt;
-    b_a = b_a;
-    b_g = b_g;   
 
     // q = q * Exp{(gyr-bg)*t}
     // v = v + 0.5 * q * acc0 * t + 0.5 * q * Exp{(gyr-bg)*t} * t
